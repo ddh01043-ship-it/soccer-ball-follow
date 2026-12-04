@@ -3,6 +3,7 @@ import numpy as np
 from scipy.ndimage import gaussian_filter1d
 from track import person_tracks, boxes_at, filter_candidates, link_tracklets
 from ballpath import perspective_fit, score_tracklets, assemble, ball_series
+from balltrack import yolo_candidates, link as link_yolo, score as score_yolo, in_zones, risky_rows
 
 OUT_W, OUT_H = 1920, 1080
 MAX_W = 1920                       # all coordinates live in a 1920x1080 space
@@ -26,57 +27,36 @@ def ball_track(good, f0, f1):
             if sc > bs[i]: bx[i], by[i], bs[i] = xs[k], ys[k], sc
     return bx, by
 
-def yolo_ball_series(YB, f0, f1, fps, field_y0=405, min_conf=0.15, max_gap_s=0.7, inbox_fn=None):
-    """Per-frame ball x, y, confidence from YOLO 'sports ball' boxes: drop static ones, link detections frame to frame
-    with a speed gate, interpolate short gaps. Works for big, close-up balls the white-blob finder rejects."""
-    from track import static_mask_yolo_balls
-    n = f1 - f0
-    bx = np.full(n, np.nan); by = np.full(n, np.nan); bc = np.zeros(n)
-    if YB is None or len(YB) == 0: return bx, by, bc
-    blk = int(60 * fps)                                  # static check per minute, so long runs still drop spare balls
-    parts = [static_mask_yolo_balls(YB[(YB[:, 0] >= b) & (YB[:, 0] < b + blk)])
-             for b in range(int(YB[:, 0].min()), int(YB[:, 0].max()) + 1, blk)]
-    parts = [q for q in parts if len(q)]
-    if not parts: return bx, by, bc
-    Y = np.concatenate(parts)
-    cx =(Y[:, 1] + Y[:, 3]) / 2; cy = (Y[:, 2] + Y[:, 4]) / 2; sz = np.maximum(Y[:, 3] - Y[:, 1], Y[:, 4] - Y[:, 2])
-    k = (cy > field_y0) & (Y[:, 5] >= min_conf) & (Y[:, 0] >= f0) & (Y[:, 0] < f1)
-    Y, cx, cy, sz = Y[k], cx[k], cy[k], sz[k]
-    if len(Y) == 0: return bx, by, bc
-    inb = (np.array([bool(inbox_fn(int(f), x, y)) for f, x, y in zip(Y[:, 0], cx, cy)]) if inbox_fn
-           else np.zeros(len(Y), bool))                  # detection sits on a player (white shoes look like balls)
-    segs = []; last = None
-    for f in np.unique(Y[:, 0]).astype(int):
-        m = Y[:, 0] == f
-        c, x, y, s, ib = Y[m, 5], cx[m], cy[m], sz[m], inb[m]
-        if last is not None and f - last[0] <= max_gap_s * fps:
-            gap = f - last[0]
-            reach = gap * max(1.2 * last[3], 20) + 2 * last[3] + 30      # ~1.2 ball-diameters per frame + slack
-            d = np.hypot(x - last[1], y - last[2])
-            ok = d <= reach
-            if ok.any():                                 # continue the current track
-                j = int(np.argmax(np.where(ok, np.where(ib, 0.6, 1.0) * c - 0.3 * d / reach, -9)))
-                last = (f, x[j], y[j], s[j], c[j]); segs[-1].append(last); continue
-        # no continuation: (re)start only on a clear ball in the open, or on a player close to where the ball was last seen
-        go = ~ib & (c >= 0.4)
-        if last is not None:
-            near = np.hypot(x - last[1], y - last[2]) <= min(250 + 150 * (f - last[0]) / fps, 600)
-            go |= ib & (c >= 0.3) & near
-        if go.any():
-            j = int(np.argmax(np.where(go, c, -9)))
-            last = (f, x[j], y[j], s[j], c[j]); segs.append([last])   # new segment: never interpolate across a jump
-    for seg in segs:
-        p = np.array(seg, float)
-        if len(p) < 2 and p[0, 4] < 0.5: continue                     # lone weak hit: ignore
-        a = int(p[0, 0]); b = int(p[-1, 0])
-        ff = np.arange(a, b + 1)
-        bx[ff - f0] = np.interp(ff, p[:, 0], p[:, 1]); by[ff - f0] = np.interp(ff, p[:, 0], p[:, 2])
-        bc[ff - f0] = 0.8
-        bc[p[:, 0].astype(int) - f0] = 1.0
-    return bx, by, bc
+def fill_from_blobs(bx, by, bc, bchains, f0, f1, fps, hfun):
+    """White-blob chains (made for small, far balls) fill time the YOLO track leaves empty. With a working YOLO track
+    a blob chain must meet it plausibly on both sides (otherwise it is usually a sock, a line or a shadow); when YOLO
+    tracks almost nothing (far camera, tiny ball) the blob chains are used as they are. Edits bx/by/bc in place;
+    returns frames filled."""
+    known = ~np.isnan(bx); idx = np.flatnonzero(known); filled = 0
+    far = known.mean() < 0.05
+    for c in bchains:
+        sx, sy, sc = ball_series([c], f0, f1)
+        m = ~np.isnan(sx) & ~known
+        if not m.any(): continue
+        fr = np.flatnonzero(m); ok = far; sides = 0
+        if not far:
+            ok = True
+            for e, k in ((fr[0], idx[(idx < fr[0]) & (idx >= fr[0] - 1.5 * fps)][-1:]),
+                         (fr[-1], idx[(idx > fr[-1]) & (idx <= fr[-1] + 1.5 * fps)][:1])):
+                if not len(k): ok = False; continue
+                k = int(k[0]); gap = abs(e - k) / fps
+                h = float(hfun(max(by[k], sy[e]) + 6))
+                if np.hypot(bx[k] - sx[e], by[k] - sy[e]) > (2.5 + 6.0 * gap) * h + 25: ok = False
+        if ok:
+            bx[m], by[m], bc[m] = sx[m], sy[m], sc[m]; filled += int(m.sum())
+    return filled
 
-def compute_path(P, C, f0, f1, fps, field_y0=405, info=None, other_fn=None, lost_floor=1650, det_step=15, min_w=1152, YB=None, follow_w=None, hold=False):
+def compute_path(P, C, f0, f1, fps, field_y0=405, info=None, other_fn=None, lost_floor=1650, det_step=15, min_w=1152, YB=None, follow_w=None, hold=False, zones=None):
     MIN_W = min_w
+    if len(C):
+        C = C[(C[:, 1] > 25) & (C[:, 1] < 1895)]            # blobs cut by the frame edge: half people, flags
+    if zones and len(C):
+        C = C[~in_zones(C[:, 1], C[:, 2], zones)]           # areas the user marked as 'never the ball'
     frames, byf, tid = person_tracks(P, step=det_step)
     hfun = perspective_fit(P)
     Cf = filter_candidates(C, frames, byf, tid, field_y0=field_y0)
@@ -103,16 +83,19 @@ def compute_path(P, C, f0, f1, fps, field_y0=405, info=None, other_fn=None, lost
             if np.hypot(*(vt - vp)) < 0.6 * max(np.hypot(*vt), 1.0): same_v += 1
         return close >= len(idx) - 1 and same_v >= len(idx) // 2 + 1
     good = score_tracklets(link_tracklets(Cf), hfun, fps, near_fn=near_fn, attach_fn=attach_fn, other_fn=other_fn)
-    chains = assemble(good, fps)
-    bx, by, bc = ball_series(chains, f0, f1)
-    def inbox_fn(f, x, y):
-        B = boxes_at(f, frames, byf, tid)
-        return len(B) > 0 and bool(np.any((x >= B[:, 0] - 5) & (x <= B[:, 2] + 5) & (y >= B[:, 1]) & (y <= B[:, 3] + 8)))
-    if YB is not None and len(YB):
-        yx, yy, yc = yolo_ball_series(YB, f0, f1, fps, field_y0=field_y0, inbox_fn=inbox_fn)
-        use = ~np.isnan(yx) & (np.isnan(bx) | (yc >= bc))        # YOLO wins where blobs have nothing or are weaker
-        bx = np.where(use, yx, bx); by = np.where(use, yy, by); bc = np.where(use, yc, bc)
-    if info is not None: info.update(n_good=len(good), n_chains=len(chains))
+    for t in good:
+        t.setdefault('strong', True); t.setdefault('src', 'blob')
+    # YOLO ball boxes -> tracklets (several at once) -> scored -> chains that hold a clear ball; the white-blob chains
+    # (made for small, far balls) only fill time the YOLO track leaves empty
+    Q = yolo_candidates(YB, f0, f1, fps, field_y0, hfun, frames, byf, tid, zones=zones)
+    ygood = score_yolo(link_yolo(Q, fps), attach_fn=attach_fn)
+    ychains = assemble(ygood, fps, valid=lambda parts: any(p['strong'] for p in parts), extend=True, trim=True)
+    bchains = assemble(good, fps)
+    bx, by, bc = ball_series(ychains, f0, f1)
+    nfill = fill_from_blobs(bx, by, bc, bchains, f0, f1, fps, hfun)
+    if info is not None:
+        info.update(n_good=len(good), n_yolo=len(ygood), yolo_chains=len(ychains), blob_chains=len(bchains), blob_fill=nfill,
+                    verify_rows=risky_rows(ychains, ygood))
     n = f1 - f0
     ax = np.zeros(n); ay = np.zeros(n); hm = np.zeros(n); sx = np.zeros(n)
     seed = None
