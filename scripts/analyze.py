@@ -12,6 +12,7 @@ ap.add_argument("--time-limit", type=float, default=1e9)
 ap.add_argument("--model", default="yolo11n.onnx")
 ap.add_argument("--threads", type=int, default=3)
 ap.add_argument("--det-every", type=int, default=30)
+ap.add_argument("--ball-every", type=int, default=0, help="extra YOLO pass for the ball every N frames (0 = off)")
 ap.add_argument("--t0", type=float, default=0.0)
 ap.add_argument("--hwaccel", default="")
 a = ap.parse_args()
@@ -60,6 +61,9 @@ while i < a.max_frames and time.time() - t_start < a.time_limit:
         pe, ba = yolo(fr)
         if len(pe): P.append(np.c_[np.full(len(pe), g, np.float32), pe])
         if len(ba): YB.append(np.c_[np.full(len(ba), g, np.float32), ba])
+    elif a.ball_every and g % a.ball_every == 0:
+        _, ba = yolo(fr)
+        if len(ba): YB.append(np.c_[np.full(len(ba), g, np.float32), ba])
     if prev is not None and g % 2 == 0:
         d = cv2.absdiff(gray, prev)
         hsv = cv2.cvtColor(fr, cv2.COLOR_BGR2HSV)
@@ -87,6 +91,6 @@ np.savez_compressed(a.out,
     P=np.concatenate(P) if P else np.zeros((0, 6), np.float32),
     YB=np.concatenate(YB) if YB else np.zeros((0, 6), np.float32),
     C=np.array(C, np.float32).reshape(-1, 6),
-    meta=np.array([a.start, a.start + i, a.fps], np.float64))
+    meta=np.array([a.start, a.start + i, a.fps, a.ball_every], np.float64))
 el = time.time() - t_start
 print(f"done start={a.start} frames={i} next={a.start + i} time={el:.1f}s fps={i / el:.1f} persons={sum(len(x) for x in P)} cands={len(C)}")

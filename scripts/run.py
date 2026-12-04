@@ -73,6 +73,10 @@ def main():
     ap.add_argument("--play-side", default="right", choices=["right", "left"])
     ap.add_argument("--lost-floor", type=float, default=1650)
     ap.add_argument("--det-every", type=int, default=30, help="player detection interval in frames (30 = once a second)")
+    ap.add_argument("--ball-every", type=int, default=2, help="extra YOLO ball pass every N frames (0 = off; uses the close-up ball detector)")
+    ap.add_argument("--lost-mode", default="hold", choices=["hold", "wide"],
+                    help="ball lost: hold = wait at the last ball spot with the same zoom; wide = ease out to a wide view of the play")
+    ap.add_argument("--follow-w", type=float, default=0, help="crop width (1080p px) while the ball is seen, e.g. 1250; 0 = framing from player size")
     ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--work", default="")
     a = ap.parse_args()
@@ -107,18 +111,20 @@ def main():
     cmds = []
     for s, e in zip(edges[:-1], edges[1:]):
         f = f"{work}/chunk_{s:07d}.npz"
-        if os.path.exists(f) and int(np.load(f)["meta"][1]) >= e: continue
+        if os.path.exists(f):
+            m = np.load(f)["meta"]                       # reuse only if finished with the same ball-pass setting
+            if int(m[1]) >= e and (int(m[3]) if len(m) > 3 else 0) == a.ball_every: continue
         cmds.append([sys.executable, f"{HERE}/analyze.py", video, f, "--fps", fps_s, "--start", str(s), "--max-frames", str(e - s),
-                     "--model", f"{HERE}/yolo11n.onnx", "--threads", str(threads), "--det-every", str(a.det_every), "--t0", str(t0)] +
+                     "--model", f"{HERE}/yolo11n.onnx", "--threads", str(threads), "--det-every", str(a.det_every), "--ball-every", str(a.ball_every), "--t0", str(t0)] +
                     (["--hwaccel", hw] if hw else []))
     if cmds: run_parallel(cmds, "analyse")
     t1 = time.time(); print(f"analysis {t1 - T:.0f}s")
 
     # 2) camera path
-    Ps, Cs = [], []
+    Ps, Cs, Ys = [], [], []
     for f in sorted(glob.glob(f"{work}/chunk_*.npz")):
-        d = np.load(f); Ps.append(d["P"]); Cs.append(d["C"])
-    P, C = np.concatenate(Ps), np.concatenate(Cs)
+        d = np.load(f); Ps.append(d["P"]); Cs.append(d["C"]); Ys.append(d["YB"])
+    P, C, YB = np.concatenate(Ps), np.concatenate(Cs), np.concatenate(Ys)
     other = None
     if a.halfline:
         x1, y1, x2, y2 = map(float, a.halfline.split(","))
@@ -127,7 +133,7 @@ def main():
     min_w = max(640.0, 1152.0 * 1080 / H)                    # 1080p: 1.67x max zoom; 4K can go deeper
     info = {}
     path = compute_path(P, C, 0, N, fps, field_y0=a.field_y0, info=info, other_fn=other, lost_floor=a.lost_floor,
-                        det_step=a.det_every, min_w=min_w)
+                        det_step=a.det_every, min_w=min_w, YB=YB, follow_w=a.follow_w * H / 1080 if a.follow_w else None, hold=a.lost_mode == "hold")
     np.savez(f"{work}/path.npz", **{k: path[k] for k in ("cx", "cy", "w", "h", "bx", "by")})
     t2 = time.time()
     print(f"path {t2 - t1:.0f}s  ball seen {np.mean(~np.isnan(path['bx'])):.0%} of frames  mean zoom {1920 / path['w'].mean():.2f}x")

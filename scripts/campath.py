@@ -26,7 +26,56 @@ def ball_track(good, f0, f1):
             if sc > bs[i]: bx[i], by[i], bs[i] = xs[k], ys[k], sc
     return bx, by
 
-def compute_path(P, C, f0, f1, fps, field_y0=405, info=None, other_fn=None, lost_floor=1650, det_step=15, min_w=1152):
+def yolo_ball_series(YB, f0, f1, fps, field_y0=405, min_conf=0.15, max_gap_s=0.7, inbox_fn=None):
+    """Per-frame ball x, y, confidence from YOLO 'sports ball' boxes: drop static ones, link detections frame to frame
+    with a speed gate, interpolate short gaps. Works for big, close-up balls the white-blob finder rejects."""
+    from track import static_mask_yolo_balls
+    n = f1 - f0
+    bx = np.full(n, np.nan); by = np.full(n, np.nan); bc = np.zeros(n)
+    if YB is None or len(YB) == 0: return bx, by, bc
+    blk = int(60 * fps)                                  # static check per minute, so long runs still drop spare balls
+    parts = [static_mask_yolo_balls(YB[(YB[:, 0] >= b) & (YB[:, 0] < b + blk)])
+             for b in range(int(YB[:, 0].min()), int(YB[:, 0].max()) + 1, blk)]
+    parts = [q for q in parts if len(q)]
+    if not parts: return bx, by, bc
+    Y = np.concatenate(parts)
+    cx =(Y[:, 1] + Y[:, 3]) / 2; cy = (Y[:, 2] + Y[:, 4]) / 2; sz = np.maximum(Y[:, 3] - Y[:, 1], Y[:, 4] - Y[:, 2])
+    k = (cy > field_y0) & (Y[:, 5] >= min_conf) & (Y[:, 0] >= f0) & (Y[:, 0] < f1)
+    Y, cx, cy, sz = Y[k], cx[k], cy[k], sz[k]
+    if len(Y) == 0: return bx, by, bc
+    inb = (np.array([bool(inbox_fn(int(f), x, y)) for f, x, y in zip(Y[:, 0], cx, cy)]) if inbox_fn
+           else np.zeros(len(Y), bool))                  # detection sits on a player (white shoes look like balls)
+    segs = []; last = None
+    for f in np.unique(Y[:, 0]).astype(int):
+        m = Y[:, 0] == f
+        c, x, y, s, ib = Y[m, 5], cx[m], cy[m], sz[m], inb[m]
+        if last is not None and f - last[0] <= max_gap_s * fps:
+            gap = f - last[0]
+            reach = gap * max(1.2 * last[3], 20) + 2 * last[3] + 30      # ~1.2 ball-diameters per frame + slack
+            d = np.hypot(x - last[1], y - last[2])
+            ok = d <= reach
+            if ok.any():                                 # continue the current track
+                j = int(np.argmax(np.where(ok, np.where(ib, 0.6, 1.0) * c - 0.3 * d / reach, -9)))
+                last = (f, x[j], y[j], s[j], c[j]); segs[-1].append(last); continue
+        # no continuation: (re)start only on a clear ball in the open, or on a player close to where the ball was last seen
+        go = ~ib & (c >= 0.4)
+        if last is not None:
+            near = np.hypot(x - last[1], y - last[2]) <= min(250 + 150 * (f - last[0]) / fps, 600)
+            go |= ib & (c >= 0.3) & near
+        if go.any():
+            j = int(np.argmax(np.where(go, c, -9)))
+            last = (f, x[j], y[j], s[j], c[j]); segs.append([last])   # new segment: never interpolate across a jump
+    for seg in segs:
+        p = np.array(seg, float)
+        if len(p) < 2 and p[0, 4] < 0.5: continue                     # lone weak hit: ignore
+        a = int(p[0, 0]); b = int(p[-1, 0])
+        ff = np.arange(a, b + 1)
+        bx[ff - f0] = np.interp(ff, p[:, 0], p[:, 1]); by[ff - f0] = np.interp(ff, p[:, 0], p[:, 2])
+        bc[ff - f0] = 0.8
+        bc[p[:, 0].astype(int) - f0] = 1.0
+    return bx, by, bc
+
+def compute_path(P, C, f0, f1, fps, field_y0=405, info=None, other_fn=None, lost_floor=1650, det_step=15, min_w=1152, YB=None, follow_w=None, hold=False):
     MIN_W = min_w
     frames, byf, tid = person_tracks(P, step=det_step)
     hfun = perspective_fit(P)
@@ -56,6 +105,13 @@ def compute_path(P, C, f0, f1, fps, field_y0=405, info=None, other_fn=None, lost
     good = score_tracklets(link_tracklets(Cf), hfun, fps, near_fn=near_fn, attach_fn=attach_fn, other_fn=other_fn)
     chains = assemble(good, fps)
     bx, by, bc = ball_series(chains, f0, f1)
+    def inbox_fn(f, x, y):
+        B = boxes_at(f, frames, byf, tid)
+        return len(B) > 0 and bool(np.any((x >= B[:, 0] - 5) & (x <= B[:, 2] + 5) & (y >= B[:, 1]) & (y <= B[:, 3] + 8)))
+    if YB is not None and len(YB):
+        yx, yy, yc = yolo_ball_series(YB, f0, f1, fps, field_y0=field_y0, inbox_fn=inbox_fn)
+        use = ~np.isnan(yx) & (np.isnan(bx) | (yc >= bc))        # YOLO wins where blobs have nothing or are weaker
+        bx = np.where(use, yx, bx); by = np.where(use, yy, by); bc = np.where(use, yc, bc)
     if info is not None: info.update(n_good=len(good), n_chains=len(chains))
     n = f1 - f0
     ax = np.zeros(n); ay = np.zeros(n); hm = np.zeros(n); sx = np.zeros(n)
@@ -113,9 +169,22 @@ def compute_path(P, C, f0, f1, fps, field_y0=405, info=None, other_fn=None, lost
     tx = conf * txf + (1 - conf) * txs; ty = conf * tyf + (1 - conf) * tys
     # zoom slowly out while the ball is not confirmed, back in when it is found again
     base = np.clip(np.maximum(17 * hm, 1.6 * sx + 500), MIN_W, MAX_W)
-    lost_w = np.clip(np.maximum(2.4 * sx + 700, lost_floor), base, MAX_W)   # when lost: ease out to a wide view that holds the play
-    wz = conf * base + (1 - conf) * lost_w
-    wz = gaussian_filter1d(wz, 1.0 * fps, mode='nearest')
+    if follow_w: base = np.minimum(base, max(follow_w, MIN_W))     # cap the framing while the ball is seen (close-up cameras)
+    if hold:
+        # ball lost -> wait right where it was last seen, same zoom, until it shows up again (no drifting, no zoom-out)
+        seen = np.nonzero(has_b)[0]
+        if len(seen) == 0:                               # no ball at all: one calm, still shot of the play
+            tx = np.full(n, np.median(ax)); ty = np.full(n, np.median(ay))
+            wz = np.full(n, float(np.clip(lost_floor, MIN_W, MAX_W)))
+        else:
+            k = np.maximum.accumulate(np.where(has_b, np.arange(n), -1))
+            k[k < 0] = seen[0]                           # before the first sighting: wait where it first shows up
+            tx = gaussian_filter1d(bx[k], 0.4 * fps, mode='nearest'); ty = gaussian_filter1d(by[k], 0.6 * fps, mode='nearest')
+            wz = gaussian_filter1d(base[k], 1.0 * fps, mode='nearest')
+    else:
+        lost_w = np.clip(np.maximum(2.4 * sx + 700, lost_floor), base, MAX_W)   # when lost: ease out to a wide view that holds the play
+        wz = conf * base + (1 - conf) * lost_w
+        wz = gaussian_filter1d(wz, 1.0 * fps, mode='nearest')
     hz = wz * 9 / 16
     cx = np.clip(tx, wz / 2, OUT_W - wz / 2)
     cy = np.clip(ty + 0.12 * hz, hz / 2, OUT_H - hz / 2)
