@@ -3,6 +3,7 @@ import numpy as np
 
 def person_tracks(P, step=15):
     """Greedy link person boxes between consecutive detection frames. Returns dict frame->(boxes, track_ids) and velocity per box."""
+    if len(P) == 0: return np.zeros(0, int), {}, {}
     frames = np.unique(P[:, 0]).astype(int)
     byf = {f: P[P[:, 0] == f, 1:6] for f in frames}
     tid = {}; nxt = 0; prev_f = None
@@ -59,6 +60,7 @@ def fill_gaps(frames, byf, tid, step=15):
 
 def boxes_at(f, frames, byf, tid, step=15):
     """Linearly interpolated person boxes at frame f (x1,y1,x2,y2,vx,vy per box, velocities in px/frame)."""
+    if len(frames) == 0: return np.zeros((0, 6), np.float32)
     i = np.searchsorted(frames, f, side="right") - 1
     if i < 0: i = 0
     f0 = frames[i]; f1 = frames[min(i + 1, len(frames) - 1)]
