@@ -41,6 +41,10 @@ python3 ~/.claude/skills/soccer-ball-follow/scripts/run.py 영상.MOV --start 12
 python3 ~/.claude/skills/soccer-ball-follow/scripts/run.py 영상.MOV
 ```
 
+- 공을 놓치면 마지막으로 본 자리에서 같은 줌으로 기다렸다가, 공이 다시 보이면 따라갑니다
+  (예전처럼 넓게 풀려면 `--lost-mode wide`).
+- 카메라가 경기장 가까이(모서리·사이드라인 바로 옆)에 있으면 `--follow-w 1250 --det-every 10`을 붙이면 줌이 제대로 들어갑니다.
+
 ## 촬영 팁
 - 삼각대 고정 필수, 가로 16:9, 가능하면 높은 곳에서.
 - 4K로 찍으면 줌했을 때 더 선명합니다.
