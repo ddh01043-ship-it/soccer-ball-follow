@@ -5,7 +5,8 @@
 ## Claude Code에게 설치를 맡길 때 (Claude가 따를 순서)
 이 저장소 링크나 zip을 받고 "설치해줘"라는 요청을 받으면:
 1. 이 폴더 전체(SKILL.md, scripts/)를 `~/.claude/skills/soccer-ball-follow/`로 복사한다 (git clone 또는 zip 압축 해제).
-2. `ffmpeg -version`을 확인하고 없으면 `brew install ffmpeg`.
+2. `ffmpeg -version`을 확인하고 없으면 설치한다: 맥 `brew install ffmpeg` (Homebrew가 없으면 https://ffmpeg.org/download.html 의
+   macOS 정적 빌드에서 `ffmpeg`, `ffprobe`를 받아 PATH에 둔다), Windows `winget install ffmpeg`, 리눅스 `sudo apt install ffmpeg`.
 3. `pip3 install numpy opencv-python onnxruntime scipy` (macOS에서 막히면 `--user` 또는 `--break-system-packages`).
 4. `python3 -c "import numpy, cv2, onnxruntime, scipy"`로 확인한 뒤, 사용자에게 Claude Code를 다시 켜면 "축구 영상 공 따라가게 만들어줘"로 쓸 수 있다고 알려준다.
 
@@ -31,7 +32,7 @@ Claude Code에서 이렇게 말하면 됩니다:
 
 Claude가 순서대로:
 1. 경기장 사진을 한 장 뽑아 경기장 범위를 확인하고
-2. 10초 데모를 먼저 만들어 보여주고
+2. 짧은 데모를 먼저 만들고, 자가 점검 사진(`_check.jpg`)으로 공을 제대로 따라갔는지 스스로 확인한 뒤 보여주고
 3. 확인하면 전체 영상을 만듭니다. 결과는 원본 옆에 `_ball_follow.mp4`로 저장됩니다.
 
 직접 실행도 가능합니다:
@@ -44,6 +45,10 @@ python3 ~/.claude/skills/soccer-ball-follow/scripts/run.py 영상.MOV
 - 공을 놓치면 마지막으로 본 자리에서 같은 줌으로 기다렸다가, 공이 다시 보이면 따라갑니다
   (예전처럼 넓게 풀려면 `--lost-mode wide`).
 - 카메라가 경기장 가까이(모서리·사이드라인 바로 옆)에 있으면 `--follow-w 1250 --det-every 10`을 붙이면 줌이 제대로 들어갑니다.
+- 틀리기 쉬운 순간의 공 후보만 골라 확대해서 한 번 더 확인하므로(확대 재검사), 처리 속도는 그대로이면서 흰 신발·손·머리를
+  공으로 착각하는 일이 크게 줄었습니다. 영상마다 공의 색도 스스로 익혀서 색이 다른 신발을 걸러냅니다.
+- 실행이 끝나면 `_check.jpg`에 추적이 틀리기 쉬운 순간 8장면이 모입니다. 같은 자리의 물건(여분 공·콘 등)을 계속
+  공으로 잡으면 `--exclude x1,y1,x2,y2`로 그 영역을 뺄 수 있습니다.
 
 ## 촬영 팁
 - 삼각대 고정 필수, 가로 16:9, 가능하면 높은 곳에서.
@@ -53,7 +58,7 @@ python3 ~/.claude/skills/soccer-ball-follow/scripts/run.py 영상.MOV
 ## 파일 구성
 - `SKILL.md` — Claude가 읽는 작업 순서
 - `scripts/run.py` — 전체 실행 (분석 → 경로 계산 → 렌더)
-- `scripts/analyze.py`, `track.py`, `ballpath.py`, `campath.py`, `render_part.py` — 내부 모듈
+- `scripts/analyze.py`, `track.py`, `ballpath.py`, `balltrack.py`, `campath.py`, `verify.py`, `selfcheck.py`, `render_part.py` — 내부 모듈
 - `scripts/yolo11n.onnx` — 선수·공 탐지 모델
 
 ## 라이선스 참고
