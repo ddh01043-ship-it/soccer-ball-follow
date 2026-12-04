@@ -83,16 +83,16 @@ def pick_encoder():
 
 def snapshot(video, t):
     import cv2
+    from selfcheck import _frame, save_image
     out = os.path.splitext(video)[0] + "_grid.jpg"
-    tmp = out + ".tmp.jpg"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(t), "-i", video, "-frames:v", "1", "-vf", "scale=1920:1080", tmp], check=True)
-    im = cv2.imread(tmp); os.remove(tmp)
+    im = _frame(video, t)                       # decoded straight from ffmpeg: no temp file, any path characters
+    if im is None: sys.exit(f"could not read a frame at {t}s")
     for x in range(0, 1920, 160):
         cv2.line(im, (x, 0), (x, 1080), (0, 255, 255), 1); cv2.putText(im, str(x), (x + 3, 1070), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
     for y in range(0, 1080, 60):
         cv2.line(im, (0, y), (1920, y), (0, 255, 255), 1 if y % 120 else 2)
         if y % 120 == 0: cv2.putText(im, str(y), (3, y - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
-    cv2.imwrite(out, im)
+    if not save_image(out, im, 92): sys.exit(f"could not write {out}")
     print("grid still:", out)
 
 

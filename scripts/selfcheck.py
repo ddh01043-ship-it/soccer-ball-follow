@@ -8,7 +8,7 @@ Risky moments:
 
 Each tile is the source frame with the camera window (yellow) and the ball (red circle), plus a magnified inset of
 the ball. Coordinates are 1920x1080."""
-import subprocess
+import os, subprocess
 import numpy as np, cv2
 
 TILE_W, TILE_H = 800, 450
@@ -52,6 +52,14 @@ def risky_moments(bx, by, fps, max_events=8, jump_px=450):
     return ev, stats
 
 
+def save_image(path, img, quality=85):
+    """cv2.imwrite cannot write to non-ASCII paths on Windows (e.g. a Korean folder name); encode in memory and let
+    numpy write the bytes instead - works everywhere."""
+    ok, buf = cv2.imencode(os.path.splitext(path)[1] or ".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    if ok: buf.tofile(path)
+    return bool(ok)
+
+
 def _frame(video, ts):
     raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(ts, 0):.3f}", "-i", video, "-frames:v", "1",
                           "-vf", "scale=1920:1080", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"], capture_output=True).stdout
@@ -86,8 +94,7 @@ def write_sheet(video, t0, fps, path, events, out_jpg):
     if not tiles: return False
     while len(tiles) % 2: tiles.append(np.zeros((TILE_H, TILE_W, 3), np.uint8))
     rows = [np.hstack(tiles[i:i + 2]) for i in range(0, len(tiles), 2)]
-    cv2.imwrite(out_jpg, np.vstack(rows), [cv2.IMWRITE_JPEG_QUALITY, 85])
-    return True
+    return save_image(out_jpg, np.vstack(rows))
 
 
 def report(stats, events, t0, fps):
