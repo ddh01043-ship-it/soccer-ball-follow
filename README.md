@@ -8,19 +8,25 @@
 2. `ffmpeg -version`을 확인하고 없으면 설치한다: 맥 `brew install ffmpeg` (Homebrew가 없으면 https://ffmpeg.org/download.html 의
    macOS 정적 빌드에서 `ffmpeg`, `ffprobe`를 받아 PATH에 둔다), Windows `winget install ffmpeg`, 리눅스 `sudo apt install ffmpeg`.
 3. `pip3 install numpy opencv-python onnxruntime scipy` (macOS에서 막히면 `--user` 또는 `--break-system-packages`).
-4. `python3 -c "import numpy, cv2, onnxruntime, scipy"`로 확인한 뒤, 사용자에게 Claude Code를 다시 켜면 "축구 영상 공 따라가게 만들어줘"로 쓸 수 있다고 알려준다.
+4. `python3 -c "import numpy, cv2, onnxruntime, scipy"`(Windows는 `python`)로 확인한 뒤, 사용자에게 Claude Code를 다시 켜면 "축구 영상 공 따라가게 만들어줘"로 쓸 수 있다고 알려준다.
 
-## 직접 설치 (맥 기준, 한 번만)
+## 직접 설치 (한 번만)
 
-1. 필요한 프로그램 설치 (터미널):
-   ```bash
-   brew install ffmpeg
-   pip3 install numpy opencv-python onnxruntime scipy
-   ```
+1. 필요한 프로그램 설치
+   - 맥 (터미널):
+     ```bash
+     brew install ffmpeg
+     pip3 install numpy opencv-python onnxruntime scipy
+     ```
+   - Windows (PowerShell):
+     ```powershell
+     winget install ffmpeg
+     python -m pip install numpy opencv-python onnxruntime scipy
+     ```
+     (설치 후 PowerShell을 새로 열어야 `ffmpeg`가 인식됩니다. Python이 없으면 `winget install Python.Python.3.12`)
 2. 이 폴더(`soccer-ball-follow`)를 통째로 아래 위치에 넣기:
-   ```
-   ~/.claude/skills/soccer-ball-follow/
-   ```
+   - 맥: `~/.claude/skills/soccer-ball-follow/`
+   - Windows: `C:\Users\내이름\.claude\skills\soccer-ball-follow\`
    (`~/.claude/skills` 폴더가 없으면 만들기. 특정 프로젝트에서만 쓰려면 `프로젝트/.claude/skills/` 아래)
 3. Claude Code를 다시 실행.
 
@@ -35,7 +41,7 @@ Claude가 순서대로:
 2. 짧은 데모를 먼저 만들고, 자가 점검 사진(`_check.jpg`)으로 공을 제대로 따라갔는지 스스로 확인한 뒤 보여주고
 3. 확인하면 전체 영상을 만듭니다. 결과는 원본 옆에 `_ball_follow.mp4`로 저장됩니다.
 
-직접 실행도 가능합니다:
+직접 실행도 가능합니다 (Windows는 `python3` 대신 `python`):
 ```bash
 python3 ~/.claude/skills/soccer-ball-follow/scripts/run.py 영상.MOV --snapshot 60
 python3 ~/.claude/skills/soccer-ball-follow/scripts/run.py 영상.MOV --start 120 --duration 10 --debug
